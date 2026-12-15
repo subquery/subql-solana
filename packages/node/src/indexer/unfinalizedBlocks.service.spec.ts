@@ -1,6 +1,8 @@
 // Copyright 2020-2025 SubQuery Pte Ltd authors & contributors
 // SPDX-License-Identifier: GPL-3.0
 
+// Trigger the Node package prerelease after the publish workflow fix; no runtime behavior changes.
+
 import {
   BlockUnavailableError,
   Header,
