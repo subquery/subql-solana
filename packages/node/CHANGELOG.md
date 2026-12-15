@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [6.3.6] - 2026-12-15
+### Changed
+- Search long gaps in 10,000-slot batches during unfinalized recovery and verify the resulting header before rewinding.
+
+## [6.3.5]
 ### Fixed
 - Recover across skipped slots when validating persisted unfinalized blocks, and resume after the preserved rollback target on startup.
 

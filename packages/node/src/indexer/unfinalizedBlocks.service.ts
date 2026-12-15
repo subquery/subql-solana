@@ -29,6 +29,8 @@ export const POI_NOT_ENABLED_ERROR_MESSAGE =
   'Poi is not enabled, unable to check for last finalized block';
 
 const UNFINALIZED_THRESHOLD = 200;
+const DIRECT_HEADER_ATTEMPTS = 3;
+const RECOVERY_WINDOW = 10_000;
 
 type UnfinalizedBlocks = Header[];
 
@@ -36,6 +38,7 @@ type RecoveryProgress = {
   phase: string;
   startedAt: number;
   currentSlot?: number;
+  rangeRequests: number;
   headerRequests: number;
   skippedSlots: number;
 };
@@ -88,7 +91,9 @@ export class UnfinalizedBlocksService<B = any>
     @Inject('IStoreModelProvider')
     protected readonly storeModelProvider: IStoreModelProvider,
     @Inject('IBlockchainService')
-    protected blockchainService: IBlockchainService,
+    protected blockchainService: IBlockchainService & {
+      getRecoverySlots?(start: number, end: number): Promise<number[]>;
+    },
   ) {}
 
   async init(
@@ -135,6 +140,7 @@ export class UnfinalizedBlocksService<B = any>
       const progress: RecoveryProgress = (this.recoveryProgress = {
         phase: 'verify-chain',
         startedAt: Date.now(),
+        rangeRequests: 0,
         headerRequests: 0,
         skippedSlots: 0,
       });
@@ -145,9 +151,9 @@ export class UnfinalizedBlocksService<B = any>
             progress.phase
           }, currentSlot=${progress.currentSlot ?? 'none'}, headerRequests=${
             progress.headerRequests
-          }, skippedSlots=${progress.skippedSlots}, elapsedMs=${
-            Date.now() - progress.startedAt
-          }`,
+          }, rangeRequests=${progress.rangeRequests}, skippedSlots=${
+            progress.skippedSlots
+          }, elapsedMs=${Date.now() - progress.startedAt}`,
         );
       }, 10_000);
       progressTimer.unref();
@@ -574,9 +580,45 @@ export class UnfinalizedBlocksService<B = any>
     );
   }
 
-  // Solana does not support getBlockHash and can skip blocks, so we work backwards
+  // Keep short gaps cheap, then search disjoint inclusive windows. Some RPCs
+  // list slots in getBlocks that are missing from long-term storage, so try
+  // every candidate in descending order until getBlock returns a header.
+  private async *recoverySlots(height: number): AsyncGenerator<number> {
+    let end = height;
+    while (end >= 0) {
+      if (
+        height - end < DIRECT_HEADER_ATTEMPTS ||
+        !this.blockchainService.getRecoverySlots
+      ) {
+        yield end;
+        end--;
+        continue;
+      }
+      const start = Math.max(0, end - RECOVERY_WINDOW + 1);
+      const progress = this.recoveryProgress;
+      if (progress) {
+        progress.currentSlot = end;
+        progress.rangeRequests++;
+      }
+      const slots = await this.blockchainService.getRecoverySlots(start, end);
+      let cursor = end;
+      for (const slot of slots) {
+        if (!Number.isSafeInteger(slot) || slot < start || slot > cursor) {
+          throw new Error(
+            `Invalid getBlocks result ${slot} for slots ${start}..${end}`,
+          );
+        }
+        if (progress) progress.skippedSlots += cursor - slot;
+        yield slot;
+        cursor = slot - 1;
+      }
+      if (progress) progress.skippedSlots += cursor - start + 1;
+      end = start - 1;
+    }
+  }
+
   private async getParentHeaderByHeight(height: number): Promise<Header> {
-    for (let slot = height; slot >= 0; slot--) {
+    for await (const slot of this.recoverySlots(height)) {
       const startedAt = Date.now();
       if (this.recoveryProgress) {
         this.recoveryProgress.currentSlot = slot;

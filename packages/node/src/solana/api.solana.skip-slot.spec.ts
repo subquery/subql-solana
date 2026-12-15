@@ -34,6 +34,25 @@ describe('SolanaApi skipped slot handling', () => {
   const eventEmitter = new EventEmitter2();
   const decoder = new SolanaDecoder();
 
+  it('uses exact recovery bounds even when two ranges start at the same slot', async () => {
+    const getBlocks = jest
+      .fn()
+      .mockReturnValueOnce({ send: () => Promise.resolve([5n, 12n, 8n]) })
+      .mockReturnValueOnce({ send: () => Promise.resolve([]) });
+    createSolanaRpc.mockReturnValue({ ...mockRpcClient(undefined), getBlocks });
+    const api = await SolanaApi.create(
+      'http://localhost',
+      eventEmitter,
+      decoder,
+    );
+    await expect(api.getRecoverySlots(0, 15)).resolves.toEqual([12, 8, 5]);
+    await expect(api.getRecoverySlots(0, 4)).resolves.toEqual([]);
+    expect(getBlocks.mock.calls).toEqual([
+      [0n, 15n, { commitment: 'confirmed' }],
+      [0n, 4n, { commitment: 'confirmed' }],
+    ]);
+  });
+
   it('confirms slots beyond the getBlocks high-water mark with getBlock', async () => {
     const getBlock = jest.fn(() => ({
       send: () =>
