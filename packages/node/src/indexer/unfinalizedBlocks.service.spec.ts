@@ -101,6 +101,127 @@ const getMockBlockchainService = (
 };
 
 describe('Unfinalized blocks', () => {
+  it('includes the fourth slot at the upper bound of the first recovery window', async () => {
+    const store = getMockStoreModelProvider();
+    const expected = headerFromHeight(10000, true, true);
+    await store.metadata.set(
+      METADATA_UNFINALIZED_BLOCKS_KEY,
+      JSON.stringify([expected, headerFromHeight(10003)]),
+    );
+    const blockchain = {
+      ...getMockBlockchainService(10500, [10003, 10002, 10001]),
+      getRecoverySlots: jest.fn().mockResolvedValue([10000, 9999]),
+    };
+    const headers = jest.spyOn(blockchain, 'getHeaderForHeight');
+    const service = new UnfinalizedBlocksService(
+      new NodeConfig({} as any),
+      store,
+      blockchain,
+    );
+    const reindex = jest.fn();
+    await expect(service.init(reindex)).resolves.toEqual(expected);
+    expect(blockchain.getRecoverySlots.mock.calls).toEqual([[1, 10000]]);
+    expect(headers.mock.calls).toEqual([[10003], [10002], [10001], [10000]]);
+    expect(reindex).toHaveBeenCalledWith(expected);
+  });
+
+  it('recovers across 63,062 slots with seven range requests and verifies the saved hash', async () => {
+    const store = getMockStoreModelProvider();
+    const target = 274135529;
+    const saved = 274198591;
+    const expected = headerFromHeight(target, true, true);
+    await store.metadata.set(
+      METADATA_UNFINALIZED_BLOCKS_KEY,
+      JSON.stringify([expected, headerFromHeight(saved)]),
+    );
+    const getRecoverySlots = jest.fn((start: number, end: number) =>
+      Promise.resolve(
+        [274182394, target, target - 1].filter(
+          (slot) => start <= slot && slot <= end,
+        ),
+      ),
+    );
+    const blockchain = {
+      ...getMockBlockchainService(saved + 500),
+      getRecoverySlots,
+    };
+    const headers = jest
+      .spyOn(blockchain, 'getHeaderForHeight')
+      .mockImplementation((slot) => {
+        if (slot === target) return Promise.resolve(expected);
+        throw new BlockUnavailableError();
+      });
+    const service = new UnfinalizedBlocksService(
+      new NodeConfig({} as any),
+      store,
+      blockchain,
+    );
+    const reindex = jest.fn();
+    await expect(service.init(reindex)).resolves.toEqual(expected);
+    expect(reindex).toHaveBeenCalledWith(expected);
+    expect(headers.mock.calls).toEqual([
+      [saved],
+      [saved - 1],
+      [saved - 2],
+      [274182394],
+      [target],
+    ]);
+    expect(getRecoverySlots.mock.calls).toEqual(
+      Array.from({ length: 7 }, (_, i) => {
+        const end = saved - 3 - i * 10_000;
+        return [end - 9999, end];
+      }),
+    );
+  });
+
+  it.each([
+    'rpc error',
+    'outside window',
+    'missing header',
+    'empty',
+    'wrong hash',
+  ])('does not rewind on an unsafe range lookup (%s)', async (scenario) => {
+    const store = getMockStoreModelProvider();
+    const saved = [headerFromHeight(0), headerFromHeight(10)];
+    await store.metadata.set(
+      METADATA_UNFINALIZED_BLOCKS_KEY,
+      JSON.stringify(saved),
+    );
+    const getRecoverySlots = jest.fn(() => {
+      if (scenario === 'rpc error') throw new Error('range failed');
+      if (scenario === 'empty') return Promise.resolve([]);
+      return Promise.resolve(scenario === 'outside window' ? [8] : [3, 0]);
+    });
+    const blockchain = {
+      ...getMockBlockchainService(500),
+      getRecoverySlots,
+    };
+    jest.spyOn(blockchain, 'getHeaderForHeight').mockImplementation((slot) => {
+      if (slot === 0 && scenario === 'wrong hash') {
+        return Promise.resolve(headerFromHeight(0, true));
+      }
+      throw new BlockUnavailableError();
+    });
+    const service = new UnfinalizedBlocksService(
+      new NodeConfig({} as any),
+      store,
+      blockchain,
+    );
+    const reindex = jest.fn();
+    await expect(service.init(reindex)).rejects.toThrow(
+      {
+        'rpc error': 'range failed',
+        'outside window': 'Invalid getBlocks result',
+        'missing header': 'Unable to find an available Solana block',
+        empty: 'Unable to find an available Solana block',
+        'wrong hash': 'Unable to find a verified finalized block',
+      }[scenario],
+    );
+    expect(getRecoverySlots).toHaveBeenCalledWith(0, 7);
+    expect(reindex).not.toHaveBeenCalled();
+    expect(await service.getMetadataUnfinalizedBlocks()).toEqual(saved);
+  });
+
   it.each([true, false])(
     'cleans up startup progress reporting when header lookup succeeds=%s',
     async (succeeds) => {

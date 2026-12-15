@@ -89,6 +89,13 @@ export class BlockchainService
     throw new Error('Solana doesnt support getting blocks by hash');
   }
 
+  async getRecoverySlots(
+    startSlot: number,
+    endSlot: number,
+  ): Promise<number[]> {
+    return this.apiService.api.getRecoverySlots(startSlot, endSlot);
+  }
+
   async getHeaderForHeight(height: number): Promise<Header> {
     return this.apiService.api.getHeaderByHeight(height);
   }

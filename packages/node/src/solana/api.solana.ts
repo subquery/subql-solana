@@ -353,6 +353,18 @@ export class SolanaApi {
     return { availableSlots: availableSlotSet, highestAvailableSlot };
   }
 
+  async getRecoverySlots(
+    startSlot: number,
+    endSlot: number,
+  ): Promise<number[]> {
+    // Recovery windows have arbitrary bounds. The fetch cache is keyed only by startSlot.
+    const { availableSlots } = await this.requestAvailableSlots(
+      startSlot,
+      endSlot,
+    );
+    return [...availableSlots].sort((a, b) => b - a);
+  }
+
   private async getAvailableSlotsForWindow(
     startSlot: number,
     endSlot: number,
