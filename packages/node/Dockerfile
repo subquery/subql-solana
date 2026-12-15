@@ -31,7 +31,7 @@ RUN npm i -g app.tgz
 
 # Clean up unused deps
 RUN rm /app.tgz && \
-    yarn cache clean && \
+    npm cache clean --force && \
     rm -rf /root/.npm /root/.cache
 
 # Create ./.monitor directory and set permissions
